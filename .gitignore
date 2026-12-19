@@ -1,0 +1,42 @@
+# 安装程序、打包产物和本机快捷方式
+*.exe
+*.msi
+*.msix
+*.zip
+*.7z
+*.lnk
+
+# 工具备份、运行日志和临时文件
+[Bb]ackup/
+[Bb]ackups/
+[Ll]ogs/
+*.bak
+*.bak.*
+*.log
+*.tmp
+state.xml
+result.txt
+
+# 本地代理与应用配置，保留公开示例
+.env
+.env.*
+!.env.example
+*.local.*
+sys_preferences.json*
+[Cc]onfig/
+[Cc]onfig.yaml
+[Cc]onfig.yml
+[Cc]onfig.json
+[Cc]lash*.yaml
+[Cc]lash*.yml
+!Clash-example.yaml
+profiles.yaml
+verge.yaml
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Windows 资源管理器
+[Dd]esktop.ini
+Thumbs.db

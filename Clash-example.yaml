@@ -1,0 +1,7 @@
+# 已经配置 18081 时跳过。已有 listeners 时只复制下方列表项。
+listeners:
+  - name: gemini-in
+    type: mixed
+    listen: 127.0.0.1
+    port: 18081
+    proxy: Gemini
