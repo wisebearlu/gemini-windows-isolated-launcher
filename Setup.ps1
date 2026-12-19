@@ -156,14 +156,16 @@ function Invoke-KitWorker {
     $app=Get-KitApp $root
     if($Mode -eq 'Check'){
         $reg=Get-ItemProperty -LiteralPath $inet
-        Write-Host "当前身份 $($who.Name)"
-        Write-Host "已安装版本 $($app.Directory.Name)"
-        Write-Host "用户代理符合 $addr 预期" ($reg.ProxyEnable -eq 1 -and $reg.ProxyServer -eq $addr)
-        foreach($key in $variables[0..2]){Write-Host "$key 符合预期" ([Environment]::GetEnvironmentVariable($key,'User') -eq "http://$addr")}
-        Write-Host 'EnableProxyResolver' ((Get-KitPreferences $pref).EnableProxyResolver -eq $true)
-        Write-Host '能看到 C:\Projects' (Test-Path -LiteralPath 'C:\Projects' -ErrorAction SilentlyContinue)
+        "当前身份 $($who.Name)"
+        "已安装版本 $($app.Directory.Name)"
+        "用户代理符合 $addr 预期 " + ($reg.ProxyEnable -eq 1 -and $reg.ProxyServer -eq $addr)
+        foreach($key in $variables[0..2]){
+            "$key 符合预期 " + ([Environment]::GetEnvironmentVariable($key,'User') -eq "http://$addr")
+        }
+        'EnableProxyResolver ' + ((Get-KitPreferences $pref).EnableProxyResolver -eq $true)
+        '能看到 C:\Projects ' + (Test-Path -LiteralPath 'C:\Projects' -ErrorAction SilentlyContinue)
         Test-KitPort $Port
-        Write-Host '本机监听端口可连接。此项不代表外网请求一定成功。'
+        '本机监听端口可连接。此项不代表外网请求一定成功。'
         return
     }
     if(Get-Process -Name Gemini -ErrorAction SilentlyContinue){throw '请先从系统托盘完全退出 Gemini，再重试。'}
@@ -223,7 +225,7 @@ function Invoke-KitProfile([string]$action) {
         Test-KitPort $Port
         if(Test-Path -LiteralPath $setup){Test-KitInstaller $setup}
     }
-    # 临时目录只允许当前用户写、GeminiUser 读。独立状态文件只传回 OK 或 FAIL。
+    # 临时目录只允许当前用户写、GeminiUser 读。状态文件只传回检查摘要和操作结果。
     $base=[Environment]::GetFolderPath('CommonDocuments')
     $stage=Join-Path $base ('GeminiKit-'+[guid]::NewGuid().ToString('N'))
     $acl=New-Object Security.AccessControl.DirectorySecurity
@@ -241,19 +243,33 @@ function Invoke-KitProfile([string]$action) {
         $perm=Get-Acl -LiteralPath $result
         $perm.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($u.SID,'Write','Allow'))
         Set-Acl -LiteralPath $result -AclObject $perm
-        Write-Host '首次使用请在此输入 GeminiUser 密码，输入时不回显。之后查看新窗口。'
-        $line=$engine+' -NoProfile -ExecutionPolicy RemoteSigned -File "'+$worker+'" -Mode '+$action+' -Port '+$Port+' -ExpectedSid '+$u.SID.Value
+        Write-Host '如提示输入 GeminiUser 密码，请在此输入，密码不回显。'
+        $options=if($action -eq 'Check'){' -NonInteractive -WindowStyle Hidden'}else{''}
+        # 让子进程将脚本加载失败的原因也写回主窗口。
+        $quotedWorker=$worker.Replace("'","''")
+        $quotedResult=$result.Replace("'","''")
+        $command="try { & '$quotedWorker' -Mode $action -Port $Port -ExpectedSid '$($u.SID.Value)' } catch { [IO.File]::WriteAllLines('$quotedResult',[string[]]@(`$_.Exception.Message,'FAIL')) }"
+        $line=$engine+' -NoProfile'+$options+' -ExecutionPolicy RemoteSigned -Command '+$command
         $argsLine='/profile /savecred /user:GeminiUser "'+$line.Replace('"','\"')+'"'
-        $proc=Start-Process -FilePath $runas -ArgumentList $argsLine -WorkingDirectory "$env:SystemRoot\System32" -NoNewWindow -PassThru
-        $proc.WaitForExit()
-        if($proc.ExitCode -ne 0){throw 'runas 启动失败。请检查账户密码及 Secondary Logon 服务。'}
-        $end=(Get-Date).AddMinutes(30)
+        # 在 Windows PowerShell 5.1 下直接持有进程句柄，避免读到空退出码。
+        $info=[Diagnostics.ProcessStartInfo]::new($runas,$argsLine)
+        $info.UseShellExecute=$false
+        $info.WorkingDirectory="$env:SystemRoot\System32"
+        $proc=[Diagnostics.Process]::Start($info)
+        try {
+            $proc.WaitForExit()
+            $code=$proc.ExitCode
+        } finally {$proc.Dispose()}
+        if($code -ne 0){throw "runas 退出码 $code，请查看上方的 Windows 错误信息。"}
+        # runas 先于工作进程结束，等工作进程写完最后一行再清理。
+        $end=if($action -eq 'Check'){(Get-Date).AddSeconds(45)}else{(Get-Date).AddMinutes(30)}
         do {
-            Start-Sleep -Milliseconds 500
-            $status=[IO.File]::ReadAllText($result)
-            if((Get-Date) -gt $end){throw '等候超时，请检查 GeminiUser 窗口。'}
-        } until ($status)
-        if($status -ne 'OK'){throw '未完成，请查看 GeminiUser 窗口的具体提示。'}
+            Start-Sleep -Milliseconds 300
+            try {$lines=[IO.File]::ReadAllLines($result)} catch [IO.IOException] { $lines=@() }
+            if((Get-Date) -gt $end){throw '工作进程未及时返回结果。请检查 PowerShell 执行策略及临时目录权限。'}
+        } until ($lines.Length -gt 0 -and $lines[-1] -in 'OK','FAIL')
+        for($i=0;$i -lt $lines.Length-1;$i++){Write-Host $lines[$i]}
+        if($lines[-1] -ne 'OK'){throw '本次操作未完成，请查看上方提示。'}
         if($action -eq 'Configure'){New-KitLink}
     } finally {
         foreach($f in @($worker,$result,$installer)){
@@ -305,10 +321,15 @@ function Show-KitMenu {
 }
 if($Mode -eq 'Library'){return}
 if($Mode -in 'Configure','Check','Restore'){
+    $report=@()
     $status='FAIL'
-    try {Invoke-KitWorker; $status='OK'} catch {Write-Warning $_.Exception.Message}
-    if($Mode -eq 'Check' -or $status -ne 'OK'){Read-Host '按回车关闭此窗口'|Out-Null}
-    [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'result.txt'),$status)
+    try {
+        if($Mode -eq 'Check'){$report=@(Invoke-KitWorker)}else{Invoke-KitWorker}
+        $status='OK'
+    } catch {
+        $report=@($_.Exception.Message)
+    }
+    [IO.File]::WriteAllLines((Join-Path $PSScriptRoot 'result.txt'),[string[]]($report+@($status)))
     exit
 }
 try {
