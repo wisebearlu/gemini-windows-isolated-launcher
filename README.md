@@ -75,6 +75,42 @@ curl.exe -I --max-time 8 --proxy http://127.0.0.1:18081 https://example.com/
 
 启用限制后，预期第一条失败，第二条收到 HTTP 响应。单次失败也可能是网络故障，可对比规则启用前后的结果。菜单 2 检查本机端口是否可连接，无法确认实际出口。
 
+## 登录排查
+
+### 首次登录时，Google 登录页在应用内打开
+
+如果想用外部浏览器授权，先保持网络和代理可用，等 Gemini 同步远程配置，再从系统托盘完全退出并重新启动。可以在运行 Gemini 的 Windows 账户下查看 `%LOCALAPPDATA%\Google\Gemini\logs\gemini.log`。看到 `Synced Mendel flags` 表示配置已同步，重新启动后点击登录，出现 `StartNewOAuth` 表示客户端已发起浏览器授权。
+
+首次安装无需手动写入 `EnableNativeSignIn`。在 Gemini 1.29.3 中，这个开关控制原生登录流程，缺少配置时默认值为 `false`。本次同步后缓存中的值为 `true`，重启后可以使用外部浏览器。尚未验证 `sys_preferences.json` 能否覆盖这个开关，启动器也没有写入它。
+
+### 浏览器显示授权完成，应用却回到登录页
+
+浏览器显示 `Authorization flow complete` 后，如果日志先出现 `Exchanging authorization code`，随后出现 `Failed to exchange auth code` 和 `DEADLINE_EXCEEDED`，说明应用已收到回调，但用授权码换取令牌时请求超时。即使能看到 Gemini 连接了本地代理端口，也不能据此确认令牌请求走了同一代理。
+
+1. 检查代理是否正在监听，以及 Clash 策略组选择的出口是否可用。从系统托盘完全退出 Gemini。
+2. **使用 GeminiUser 启动器**时，选菜单 **2** 检查配置，需要修复时选 **1**，输入该账户实际使用的代理端口。
+3. **直接在日常 Windows 账户下安装**时，在该账户的 `%LOCALAPPDATA%\Google\Gemini\Config\sys_preferences.json` 中将 `EnableProxyResolver` 设为布尔值 `true`，保留其他字段。若文件不存在，可创建 `Config` 目录和以下文件。此设置用于代理解析，不负责选择登录界面。
+
+```json
+{
+  "EnableProxyResolver": true
+}
+```
+
+重新启动 Gemini，重新发起登录并完成浏览器授权。以桌面端实际进入已登录状态为准。
+
+### 排查示例（Windows，Gemini 1.29.3）
+
+以 Clash Verge 为例，假设本地代理监听 `127.0.0.1:7897`，请按实际监听地址和端口配置系统代理。启动器为 `GeminiUser` 提供的默认端口是 `18081`。
+
+| 阶段 | 观察结果 |
+| --- | --- |
+| 首次启动 | 配置缓存为空，远程配置请求超时。稍后同步成功，当前窗口仍显示内嵌登录页。 |
+| 完全退出并重启 | 客户端打开外部浏览器，收到授权回调后，交换令牌的请求超时。 |
+| 开启 `EnableProxyResolver` 后重启并重新授权 | 日志显示 `startNewOAuth callback 0`，桌面端登录成功。 |
+
+首次启动时，客户端可能在配置同步前就选定了登录流程。仅凭日志中的事件顺序无法确定原因，也不能断定每次同步后都需要重启。
+
 ## 常见问题
 
 - **脚本被 Windows 阻止**。核实下载来源和脚本内容后，在 ZIP 文件属性中查看是否有“解除锁定”，再重新解压。无需永久降低执行策略。
